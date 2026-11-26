@@ -1,0 +1,161 @@
+# https://esphome.io/components/substitutions/
+substitutions:
+  device_name: esp32-c6-zigbee-router
+  friendly_name: ESP32-C6 Zigbee Router
+  default_update_interval: 60
+  update_interval_min: 1
+  update_interval_max: 86400 # 1d (24h)
+  update_interval_step: 1
+
+
+# https://esphome.io/components/esp32/#configuration-variables
+esp32:
+  board: esp32-c6-devkitc-1
+  variant: esp32c6
+  toolchain: platformio
+  framework:
+    type: esp-idf
+
+  # The CPU frequency to use. Defaults to the maximum supported frequency
+  # ESP32-C6: 80MHz, 120MHz, 160MHz
+  cpu_frequency: 80MHz # 70mA
+  #cpu_frequency: 120MHz # 75mA
+  #cpu_frequency: 160MHz # 78mA
+
+
+# https://esphome.io/components/external_components/
+external_components:
+  - source: github://luar123/zigbee_esphome
+
+
+# https://esphome.io/components/preferences/
+preferences:
+  flash_write_interval: 1s
+
+
+# https://esphome.io/components/esphome/
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+
+
+# https://esphome.io/components/number/
+number:
+  - &interval_slider
+    id: temperature_update_interval
+    name: Temperature update interval
+    platform: template
+    min_value: ${update_interval_min}
+    max_value: ${update_interval_max}
+    step: ${update_interval_step}
+    initial_value: ${default_update_interval}
+    unit_of_measurement: sec
+    optimistic: true
+    restore_value: true
+    on_value:
+      then:
+        - lambda: |-
+            id(temperature_sensor).stop_poller();
+            id(temperature_sensor).set_update_interval(x * 1000);
+            id(temperature_sensor).start_poller();
+            ESP_LOGI("update_interval", "New temperature update interval: %.0f seconds", x);
+        - zigbee.setAttr:
+            id: temperature_update_interval_attr
+            value: !lambda "return x;"
+
+  - <<: *interval_slider
+    id: uptime_update_interval
+    name: Uptime update interval
+    on_value:
+      then:
+        - lambda: |-
+            id(uptime_sensor).stop_poller();
+            id(uptime_sensor).set_update_interval(x * 1000);
+            id(uptime_sensor).start_poller();
+            ESP_LOGI("update_interval", "New uptime update interval: %.0f seconds", x);
+        - zigbee.setAttr:
+            id: uptime_update_interval_attr
+            value: !lambda "return x;"
+
+
+# https://esphome.io/components/sensor/
+sensor:
+  - platform: internal_temperature
+    id: temperature_sensor
+    update_interval: ${default_update_interval}s
+
+  - platform: uptime
+    id: uptime_sensor
+    update_interval: ${default_update_interval}s
+    on_value:
+      then:
+        - zigbee.setAttr:
+            id: uptime_attr
+            value: !lambda "return (uint32_t)(millis_64() / 1000ULL);"
+
+
+# https://esphome.io/components/zigbee/
+zigbee:
+  id: zb
+  router: true # Configure as Router
+  power_supply: 1
+  manufacturer: esphome
+  name: ${device_name}
+  endpoints:
+    - num: 1
+      device_type: SIMPLE_SENSOR
+      clusters:
+        - id: TEMPERATURE_MEASUREMENT
+          attributes:
+            - attribute_id: 0x0000
+              type: INT16
+              access: READ_ONLY
+              report: true
+              scale: 100
+              device: temperature_sensor
+
+        - id: ANALOG_INPUT
+          attributes:
+            - attribute_id: 0x4000
+              id: uptime_attr
+              type: UINT32
+              access: READ_ONLY
+              report: true
+              value: 0
+
+        - id: ANALOG_VALUE
+          attributes:
+            - &interval_attr
+              id: temperature_update_interval_attr
+              attribute_id: 0x0055
+              type: SINGLE
+              access: READ_WRITE
+              value: ${default_update_interval}
+              on_value:
+                then:
+                  - lambda: |-
+                      if (std::isnan(x)) return;
+                      if (id(temperature_update_interval).state == x) return;
+                      auto call = id(temperature_update_interval).make_call();
+                      call.set_value(x);
+                      call.perform();
+
+        - id: ANALOG_OUTPUT
+          attributes:
+            - <<: *interval_attr
+              id: uptime_update_interval_attr
+              on_value:
+                then:
+                  - lambda: |-
+                      if (std::isnan(x)) return;
+                      if (id(uptime_update_interval).state == x) return;
+                      auto call = id(uptime_update_interval).make_call();
+                      call.set_value(x);
+                      call.perform();
+
+
+# https://esphome.io/components/logger/
+logger:
+  level: DEBUG
+#  level: INFO
+#  level: WARN
